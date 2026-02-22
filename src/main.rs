@@ -29,10 +29,11 @@ fn is_safe(p: usize, i: usize, j: usize, owners: &Vec<Vec<isize>>) -> bool {
     safe
 }
 
-fn legal_actions(player: usize, players: &Vec<(usize, usize)>, owners: &Vec<Vec<isize>>, values: &Vec<Vec<usize>>) -> Vec<(usize, usize)> {
+fn legal_actions(player: usize, players: &Vec<(usize, usize)>, owners: &Vec<Vec<isize>>, values: &Vec<Vec<usize>>, levels: &Vec<Vec<usize>>, max_level: usize) -> Vec<(usize, usize)> {
     let n = owners.len();
     let (si, sj) = players[player];
-    let mut legal_actions: Vec<(usize, usize)> = vec![(si, sj)];
+    let mut legal_actions: HashSet<(usize, usize)> = HashSet::new();
+    legal_actions.insert((si, sj));
     let mut que: VecDeque<(usize, usize)> = VecDeque::new();
     let mut visited: Vec<Vec<bool>> = vec![vec![false; n]; n];
     que.push_front((si, sj));
@@ -50,19 +51,38 @@ fn legal_actions(player: usize, players: &Vec<(usize, usize)>, owners: &Vec<Vec<
             visited[i2][j2] = true;
             let owner = owners[i2][j2];
             if owner == player as isize {
+                legal_actions.insert((i2, j2));
                 que.push_front((i2, j2));
+            } else if owner == -1 {
+                legal_actions.insert((i2, j2));
             } else {
-                if !players.contains(&(i2, j2)) {
-                    legal_actions.push((i2, j2));
-                    continue;
+                if players[owner as usize] != (i2, j2) {
+                    legal_actions.insert((i2, j2));
                 }
             }
         }
     }
 
     // 攻撃されない領土は価値が一番高い領土の行動のみ残す
+    let legal_actions: Vec<(usize, usize)> = legal_actions.into_iter().collect();
+    let mut legal_actions2: Vec<(usize, usize)> = Vec::new();
+    let (mut opt_i, mut opt_j) = legal_actions[0]; 
+    let mut opt_value = 0;
+    for &(i, j) in legal_actions.iter() {
+        if is_safe(player, i, j, owners) {
+            let value = values[i][j];
+            if value > opt_value && levels[i][j] < max_level {
+                opt_value = value;
+                (opt_i, opt_j) = (i, j);
+            }
+        } else {
+            legal_actions2.push((i, j));
+        }
+    }
+    legal_actions2.push((opt_i, opt_j));
 
     legal_actions
+    // legal_actions2
 }
 
 #[derive(Clone)]
@@ -127,7 +147,7 @@ impl State {
 
         if need_to_update_legal_actions {
             for p in 0..m {
-                self.all_legal_actions[p] = legal_actions(p, &self.players, &self.owners, &self.values);
+                self.all_legal_actions[p] = legal_actions(p, &self.players, &self.owners, &self.values, &self.levels, self.max_level);
             }
         }
     }
@@ -231,7 +251,7 @@ impl Judge {
         let turn = self.turn;
         let mut all_legal_actions: Vec<Vec<(usize, usize)>> = Vec::new();
         for p in 0..self.m {
-            all_legal_actions.push(legal_actions(p, &self.players, &self.owners, &self.values));
+            all_legal_actions.push(legal_actions(p, &self.players, &self.owners, &self.values, &self.levels, self.max_level));
         }
 
         State { max_turn, max_level, values, players, owners, levels, turn, all_legal_actions }
@@ -319,7 +339,7 @@ impl Judge {
         let (wa, wb, wc, wd, e) = self.w[p-1];
         let (r1, r2) = self.r[self.turn*(p-1)];
 
-        let legal_actions = legal_actions(p, &self.players, &self.owners, &self.values);
+        let legal_actions = legal_actions(p, &self.players, &self.owners, &self.values, &self.levels, self.max_level);
 
         let (i, j) = if e > r1 {
             // ランダム
@@ -432,7 +452,7 @@ impl Solver {
         let state = self.judge.get_state();
         let mut all_legal_actions: Vec<Vec<(usize, usize)>> = Vec::new();
         for p in 0..m {
-            all_legal_actions.push(legal_actions(p, &self.judge.players, &self.judge.owners, &self.judge.values));
+            all_legal_actions.push(legal_actions(p, &self.judge.players, &self.judge.owners, &self.judge.values, &self.judge.levels, self.judge.max_level));
         }
         let action_cnt = all_legal_actions[0].len();
         let mut scores: Vec<usize> = vec![0; action_cnt];
@@ -482,7 +502,7 @@ impl Solver {
             }
         }
 
-        // eprintln!("turn: {}, opt_eval: {}, opt_action: {:?}, scores: {:?}, cnts: {:?}", self.judge.turn, opt_eval, all_legal_actions[0][opt_k], scores, cnts);
+        // eprintln!("turn: {}, legal_actions: {}, opt_eval: {}, montecarlo: {}, limit_ms: {}, opt_action: {:?}", self.judge.turn, all_legal_actions[0].len(), opt_eval, cnt, limit_ms, all_legal_actions[0][opt_k]);
         all_legal_actions[0][opt_k]
     }
 
