@@ -38,6 +38,114 @@ fn legal_actions(player: usize, players: &Vec<(usize, usize)>, owners: &Vec<Vec<
     legal_actions
 }
 
+#[derive(Clone)]
+struct State {
+    max_turn: usize,
+    max_level: usize,
+    values: Vec<Vec<usize>>,
+    players: Vec<(usize, usize)>,
+    owners: Vec<Vec<isize>>,
+    levels: Vec<Vec<usize>>,
+    turn: usize,
+    all_legal_actions: Vec<Vec<(usize, usize)>>,
+}
+
+impl State {
+    fn advance(&mut self, next_actions: &Vec<(usize, usize)>) {
+        let m = self.players.len();
+
+        // 移動先決定
+        let mut success: Vec<bool> = vec![true; m];
+        for p1 in 0..m {
+            let now = self.players[p1];
+            let mut cand = next_actions[p1];
+            for p2 in 0..m {
+                if p1 == p2 { continue; }
+                // 移動先が同じで自分の領土でなければ元に戻す
+                if cand == next_actions[p2] && self.owners[cand.0][cand.1] != p1 as isize {
+                    cand = now;
+                    success[p1] = false;
+                    break;
+                }
+            }
+            self.players[p1] = cand;
+        }
+
+        // 領土の更新
+        let mut need_to_update_legal_actions = false;
+        for p in 0..m {
+            if !success[p] { continue; }
+            let (i2, j2) = self.players[p];
+            let owner = self.owners[i2][j2];
+            let level = self.levels[i2][j2];
+            match owner {
+                -1 => {
+                    self.owners[i2][j2] = p as isize;
+                    self.levels[i2][j2] = 1;
+                    need_to_update_legal_actions = true;
+                },
+                p => {
+                    self.levels[i2][j2] = (level+1).min(self.max_level);
+                },
+                _ => {
+                    self.levels[i2][j2] -= 1;
+                    if self.levels[i2][j2] == 0 {
+                        self.owners[i2][j2] = p as isize;
+                        self.levels[i2][j2] = 1;
+                        need_to_update_legal_actions = true;
+                    }
+                }
+            }
+        }
+
+        if need_to_update_legal_actions {
+            for p in 0..m {
+                self.all_legal_actions[p] = legal_actions(p, &self.players, &self.owners);
+            }
+        }
+    }
+
+    fn playout(&mut self, rng: &mut StdRng) -> usize {
+        let m = self.players.len();
+
+        // 全員の行動をランダムに決める
+        let mut next_actions: Vec<(usize, usize)> = Vec::new();
+        for p in 0..m {
+            let k = rng.gen_range(0..self.all_legal_actions[p].len());
+            next_actions.push(self.all_legal_actions[p][k]);
+        }
+
+        // 行動反映
+        self.advance(&next_actions);
+        self.turn += 1;
+
+        if self.turn == self.max_turn {
+            self.score()
+        } else {
+            self.playout(rng)
+        }
+    }
+
+    fn score(&self) -> usize {
+        let n = self.owners.len();
+        let m = self.players.len();
+        let mut scores: Vec<usize> = vec![0; m];
+        for i in 0..n {
+            for j in 0..n {
+                let owner = self.owners[i][j];
+                let level = self.levels[i][j];
+                if owner == -1 { continue; }
+                scores[owner as usize] += self.values[i][j] * level;
+            }
+        }
+
+        let my_score = scores[0];
+        let op_score = *scores[1..m].iter().max().unwrap();
+        let score = (100_000.0 * (1.0 + my_score as f64 / op_score as f64).log2()).round() as usize;
+
+        score
+    }
+}
 
 struct Judge {
     n: usize,
@@ -84,6 +192,22 @@ impl Judge {
         };
 
         Self { n, m, max_turn: t, max_level: u, players: s, values: v, owners, levels, turn: 0, w, r }
+    }
+
+    fn get_state(&self) -> State {
+        let max_turn = self.max_turn;
+        let max_level = self.max_level;
+        let values = self.values.clone();
+        let players = self.players.clone();
+        let owners = self.owners.clone();
+        let levels = self.levels.clone();
+        let turn = self.turn;
+        let mut all_legal_actions: Vec<Vec<(usize, usize)>> = Vec::new();
+        for p in 0..self.m {
+            all_legal_actions.push(legal_actions(p, &self.players, &self.owners));
+        }
+
+        State { max_turn, max_level, values, players, owners, levels, turn, all_legal_actions }
     }
 
     fn action(&mut self, i: usize, j: usize) {
@@ -251,10 +375,66 @@ impl Solver {
     }
 
     fn solve(&mut self) {
-        for _ in 0..self.judge.max_turn {
-            let (i, j) = self.greedy_action();
+        for t in 0..self.judge.max_turn {
+            // let (i, j) = self.greedy_action();
+            let (i, j) = self.montecarlo();
             self.judge.action(i, j);
+            // eprintln!("turn: {}, score: {}", self.judge.turn, self.judge.score());
+            // eprintln!("players: {:?}", self.judge.players);
+            // if t > 2 { break; }
         }
+    }
+
+    fn montecarlo(&mut self) -> (usize, usize) {
+        let m = self.judge.m;
+
+        let state = self.judge.get_state();
+        let mut all_legal_actions: Vec<Vec<(usize, usize)>> = Vec::new();
+        for p in 0..m {
+            all_legal_actions.push(legal_actions(p, &self.judge.players, &self.judge.owners));
+        }
+        let action_cnt = all_legal_actions[0].len();
+        let mut scores: Vec<usize> = vec![0; action_cnt];
+        let mut cnts: Vec<usize> = vec![0; action_cnt];
+        let playout_number = 200;
+        
+        for cnt in 0..playout_number {
+            let mut next_state = state.clone();
+            let mut next_actions: Vec<(usize, usize)> = Vec::new();
+
+            // 自分の行動は順に試す
+            let k = cnt % action_cnt;
+            next_actions.push(all_legal_actions[0][k]);
+
+            // 他のプライヤーの行動はランダム
+            for p in 1..m {
+                let k = self.rng.gen_range(0..all_legal_actions[p].len());
+                next_actions.push(all_legal_actions[p][k]);
+            }
+
+            // 次の行動を反映
+            next_state.advance(&next_actions);
+
+            // プレイアウト
+            let score = next_state.playout(&mut self.rng);
+
+            // 結果を反映
+            scores[k] += score;
+            cnts[k] += 1;
+        }
+
+        let mut opt_k = 0;
+        let mut opt_eval = f64::MIN;
+        for k in 0..action_cnt {
+            let eval = scores[k] as f64 / cnts[k] as f64;
+            if eval > opt_eval {
+                opt_eval = eval;
+                opt_k = k;
+            }
+        }
+
+        // eprintln!("turn: {}, opt_eval: {}, opt_action: {:?}, scores: {:?}, cnts: {:?}", self.judge.turn, opt_eval, all_legal_actions[0][opt_k], scores, cnts);
+        all_legal_actions[0][opt_k]
     }
 
     fn greedy_action(&self) -> (usize, usize) {
