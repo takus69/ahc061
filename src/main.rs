@@ -6,6 +6,39 @@ use rand::rngs::StdRng;
 
 const DIRS: [(isize, isize); 4] = [(0, 1), (0, -1), (1, 0), (-1, 0)];
 
+fn legal_actions(player: usize, players: &Vec<(usize, usize)>, owners: &Vec<Vec<isize>>) -> Vec<(usize, usize)> {
+    let n = owners.len();
+    let (si, sj) = players[player];
+    let mut legal_actions: Vec<(usize, usize)> = vec![(si, sj)];
+    let mut que: VecDeque<(usize, usize)> = VecDeque::new();
+    let mut visited: Vec<Vec<bool>> = vec![vec![false; n]; n];
+    que.push_front((si, sj));
+    visited[si][sj] = true;
+
+    while let Some((i, j)) = que.pop_back() {
+        for (di, dj) in DIRS {
+            let i2 = i as isize + di;
+            let j2 = j as isize + dj;
+            if i2 < 0 || i2 >= n as isize || j2 < 0 || j2 >= n as isize { continue; }
+            let i2 = i2 as usize;
+            let j2 = j2 as usize;
+
+            if visited[i2][j2] { continue; }
+            visited[i2][j2] = true;
+            if owners[i2][j2] != player as isize {
+                if !players.contains(&(i2, j2)) {
+                    legal_actions.push((i2, j2));
+                }
+                continue;
+            }
+            que.push_front((i2, j2));
+        }
+    }
+
+    legal_actions
+}
+
+
 struct Judge {
     n: usize,
     m: usize,
@@ -15,6 +48,9 @@ struct Judge {
     players: Vec<(usize, usize)>,
     owners: Vec<Vec<isize>>,
     levels: Vec<Vec<usize>>,
+    turn: usize,
+    w: Vec<(f64, f64, f64, f64, f64)>,
+    r: Vec<(f64, f64)>,
 }
 
 impl Judge {
@@ -35,7 +71,19 @@ impl Judge {
             levels[si][sj] = 1;
         }
 
-        Self { n, m, max_turn: t, max_level: u, players: s, values: v, owners, levels }
+        // デバッグ時(ローカル実行時)
+        let (w, r) = if cfg!(debug_assertions) {
+            input_interactive! {
+                w: [(f64, f64, f64, f64, f64); m-1],
+                r: [(f64, f64); (m-1)*t],
+            }
+            (w, r)
+        } else {
+            let (w, r) = (vec![(0.0, 0.0, 0.0, 0.0, 1.0); m-1], vec![(0.0, 0.0); u*(m-1)]);
+            (w, r)
+        };
+
+        Self { n, m, max_turn: t, max_level: u, players: s, values: v, owners, levels, turn: 0, w, r }
     }
 
     fn action(&mut self, i: usize, j: usize) {
@@ -44,16 +92,129 @@ impl Judge {
 
         println!("{} {}", i, j);
 
-        input_interactive! {
-            t: [(usize, usize); m],
-            e: [(usize, usize); m],
-            o: [[isize; n]; n],
-            l: [[usize; n]; n],
-        }
+        let (t, e, o, l) = if cfg!(debug_assertions) {
+            // デバッグ時(ローカル実行時)
+            let mut t: Vec<(usize, usize)> = vec![(i, j)];
+            let mut e: Vec<(usize, usize)> = Vec::new();
+            let mut owners: Vec<Vec<isize>> = self.owners.clone();
+            let mut levels: Vec<Vec<usize>> = self.levels.clone();
 
+            // 敵の行動決定
+            for p in 1..m {
+                t.push(self.enemy_action(p));
+            }
+            
+            // 移動先決定
+            let mut success: Vec<bool> = vec![true; m];
+            for p1 in 0..m {
+                let now = self.players[p1];
+                let mut cand = t[p1];
+                for p2 in 0..m {
+                    if p1 == p2 { continue; }
+                    if t[p1] == t[p2] && self.owners[cand.0][cand.1] != p1 as isize {
+                        cand = now;
+                        success[p1] = false;
+                        break;
+                    }
+                }
+                e.push(cand);
+            }
+
+            // 領土の更新
+            for p in 0..m {
+                if !success[p] { continue; }
+                let (i2, j2) = e[p];
+                let owner = owners[i2][j2];
+                let level = levels[i2][j2];
+                match owner {
+                    -1 => {
+                        owners[i2][j2] = p as isize;
+                        levels[i2][j2] = 1;
+                    },
+                    p => {
+                        levels[i2][j2] = (level+1).min(self.max_level);
+                    },
+                    _ => {
+                        levels[i2][j2] -= 1;
+                        if levels[i2][j2] == 0 {
+                            owners[i2][j2] = p as isize;
+                            levels[i2][j2] = 1;
+                        }
+                    }
+                }
+            }
+            
+            (t, e, owners, levels)
+        } else {
+            input_interactive! {
+                t: [(usize, usize); m],
+                e: [(usize, usize); m],
+                o: [[isize; n]; n],
+                l: [[usize; n]; n],
+            }
+
+            (t, e, o, l)
+        };
+
+        self.turn += 1;
         self.players = e;
         self.owners = o;  // 差分更新できる
         self.levels = l;  // 差分更新できる
+        // eprintln!("players: {:?}", self.players);
+    }
+
+    // デバッグ時(ローカル実行)のみ
+    fn enemy_action(&self, p: usize) -> (usize, usize) {
+        let (wa, wb, wc, wd, e) = self.w[p-1];
+        let (r1, r2) = self.r[self.turn*(p-1)];
+
+        let legal_actions = legal_actions(p, &self.players, &self.owners);
+
+        let (i, j) = if e > r1 {
+            // ランダム
+            let interval = 1.0 / legal_actions.len() as f64;
+            let k = (r2 / interval).floor() as usize;
+
+            legal_actions[k]
+        } else {
+            // 貪欲
+            let mut opt_eval = 0.0;
+            let mut opt_k = 0;
+            for (k, &(i2, j2)) in legal_actions.iter().enumerate() {
+                let owner = self.owners[i2][j2];
+                let level = self.levels[i2][j2];
+                let value = self.values[i2][j2] as f64;
+                
+                let eval = match owner {
+                    -1 => {
+                        value * wa
+                    },
+                    p => {
+                        if level < self.max_level {
+                            value * wb
+                        } else {
+                            0.0
+                        }
+                    },
+                    _ => {
+                        if level == 1 {
+                            value * wc
+                        } else {
+                            value * wd
+                        }
+                    }
+                };
+
+                if eval > opt_eval {  // evalが同じ場合の処理が必要
+                    opt_eval = eval;
+                    opt_k = k
+                }
+            }
+
+            legal_actions[opt_k]
+        };
+
+        (i, j)
     }
 
     fn score(&self) -> usize {
@@ -71,7 +232,6 @@ impl Judge {
 
         let my_score = scores[0];
         let op_score = *scores[1..m].iter().max().unwrap();
-        println!("scores: {:?}", scores);
         let score = (100_000.0 * (1.0 + my_score as f64 / op_score as f64).log2()).round() as usize;
 
         score

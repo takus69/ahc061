@@ -13,9 +13,11 @@ def run(i, params=None, tuning=False):
         args = format(f'{params[0]} {params[1]} {params[2]}')
         output_str = subprocess.run(f'powershell cat in/{i:04}.txt | .\\target\\debug\\ahc061.exe {args} > out/{i:04}.txt', shell=True, capture_output=True, text=True).stderr
     else:
-        output_str = subprocess.run(f'powershell cat in/{i:04}.txt | .\\target\\debug\\ahc061.exe > out/{i:04}.txt', shell=True, capture_output=True, text=True).stderr
+        # output_str = subprocess.run(f'powershell cat in/{i:04}.txt | .\\target\\debug\\ahc061.exe > out/{i:04}.txt', shell=True, capture_output=True, text=True).stderr
+        output_str = subprocess.run(f'powershell cat in/{i:04}.txt | .\\tester .\\target\\release\\ahc061.exe > out/{i:04}.txt', shell=True, capture_output=True, text=True).stderr
     # print('output_str:', output_str.split('\n'))
-    result = json.loads(output_str.split('\n')[-2])
+    # result = json.loads(output_str.split('\n')[-2])
+    result = json.loads(output_str.split('\n')[-3])
     return result
 
 
