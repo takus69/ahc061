@@ -389,6 +389,17 @@ impl Judge {
     }
 
     fn score(&self) -> usize {
+        let m = self.m;
+        let scores = self.scores();
+
+        let my_score = scores[0];
+        let op_score = *scores[1..m].iter().max().unwrap();
+        let score = (100_000.0 * (1.0 + my_score as f64 / op_score as f64).log2()).round() as usize;
+
+        score
+    }
+
+    fn scores(&self) -> Vec<usize> {
         let n = self.n;
         let m = self.m;
         let mut scores: Vec<usize> = vec![0; m];
@@ -401,11 +412,7 @@ impl Judge {
             }
         }
 
-        let my_score = scores[0];
-        let op_score = *scores[1..m].iter().max().unwrap();
-        let score = (100_000.0 * (1.0 + my_score as f64 / op_score as f64).log2()).round() as usize;
-
-        score
+        scores
     }
 }
 
@@ -424,9 +431,14 @@ impl Solver {
 
     fn solve(&mut self) {
         for t in 0..self.judge.max_turn {
-            // let (i, j) = self.greedy_action();
-            let limit_ms = self.time_for_this_turn();
-            let (i, j) = self.montecarlo(limit_ms);
+            let mut all_legal_actions: Vec<Vec<(usize, usize)>> = Vec::new();
+            for p in 0..self.judge.m {
+                all_legal_actions.push(legal_actions(p, &self.judge.players, &self.judge.owners, &self.judge.values, &self.judge.levels, self.judge.max_level));
+            }
+            let k = self.greedy_action(0, &all_legal_actions[0]);
+            let (i, j) = all_legal_actions[0][k];
+            // let limit_ms = self.time_for_this_turn();
+            // let (i, j) = self.montecarlo(limit_ms);
             self.judge.action(i, j);
             // eprintln!("turn: {}, score: {}", self.judge.turn, self.judge.score());
             // eprintln!("players: {:?}", self.judge.players);
@@ -507,10 +519,11 @@ impl Solver {
     }
 
     fn greedy_action(&self, p: usize, legal_actions: &Vec<(usize, usize)>) -> usize {
-        let mut opt_eval = -1;
+        let mut opt_eval = f64::MIN;
         let mut opt_k = 0;
+        let scores = self.judge.scores();
         for (k, &(i, j)) in legal_actions.iter().enumerate() {
-            let eval = self.simulate(p, i, j);
+            let eval = self.simulate(p, i, j, &scores);
             if eval > opt_eval {
                 opt_eval = eval;
                 opt_k = k;
@@ -584,24 +597,33 @@ impl Solver {
         actions.into_iter().collect::<Vec<(usize, usize)>>()
     }
 
-    fn simulate(&self, p: usize, i: usize, j: usize) -> isize {
+    fn simulate(&self, p: usize, i: usize, j: usize, scores: &Vec<usize>) -> f64 {
         let level = self.judge.levels[i][j];
         let owner = self.judge.owners[i][j];
         let value = self.judge.values[i][j];
+        let mut scores = scores.clone();
 
-        let eval = if owner == p as isize {
+        if owner == p as isize {
             if level < self.judge.max_level {
-                value
-            } else { 
-                0
+                scores[0] += value;
             }
         } else if owner == -1 {
-            value
+            scores[0] += value
         } else {
-            value
+            scores[owner as usize] -= value;
+            if level == 1 {
+                scores[0] += value;
+            }
         };
 
-        eval as isize
+        let s0 = scores[0] as f64;
+        let mut sa = 0;
+        for &s in scores.iter().skip(1) {
+            sa = sa.max(s);
+        }
+        let eval = s0 / sa as f64;
+
+        eval
     }
 
     fn result(&self) {
