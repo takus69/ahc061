@@ -3,10 +3,33 @@ use std::collections::{HashSet, VecDeque};
 use rand::{SeedableRng, Rng};
 use rand::seq::SliceRandom;
 use rand::rngs::StdRng;
+use std::time::Instant;
 
 const DIRS: [(isize, isize); 4] = [(0, 1), (0, -1), (1, 0), (-1, 0)];
 
-fn legal_actions(player: usize, players: &Vec<(usize, usize)>, owners: &Vec<Vec<isize>>) -> Vec<(usize, usize)> {
+fn is_safe(p: usize, i: usize, j: usize, owners: &Vec<Vec<isize>>) -> bool {
+    if p as isize != owners[i][j] && owners[i][j] != -1 { return false; }
+
+    let n = owners.len();
+
+    let mut safe = true;
+    for (di, dj) in DIRS {
+        let i2 = i as isize + di;
+        let j2 = j as isize + dj;
+        if i2 < 0 || i2 >= n as isize || j2 < 0 || j2 >= n as isize { continue; }
+        let i2 = i2 as usize;
+        let j2 = j2 as usize;
+
+        let owner = owners[i2][j2];
+        if owner != p as isize && owner != -1 {
+            safe = false;
+        }
+    }
+
+    safe
+}
+
+fn legal_actions(player: usize, players: &Vec<(usize, usize)>, owners: &Vec<Vec<isize>>, values: &Vec<Vec<usize>>) -> Vec<(usize, usize)> {
     let n = owners.len();
     let (si, sj) = players[player];
     let mut legal_actions: Vec<(usize, usize)> = vec![(si, sj)];
@@ -25,15 +48,19 @@ fn legal_actions(player: usize, players: &Vec<(usize, usize)>, owners: &Vec<Vec<
 
             if visited[i2][j2] { continue; }
             visited[i2][j2] = true;
-            if owners[i2][j2] != player as isize {
+            let owner = owners[i2][j2];
+            if owner == player as isize {
+                que.push_front((i2, j2));
+            } else {
                 if !players.contains(&(i2, j2)) {
                     legal_actions.push((i2, j2));
+                    continue;
                 }
-                continue;
             }
-            que.push_front((i2, j2));
         }
     }
+
+    // 攻撃されない領土は価値が一番高い領土の行動のみ残す
 
     legal_actions
 }
@@ -100,7 +127,7 @@ impl State {
 
         if need_to_update_legal_actions {
             for p in 0..m {
-                self.all_legal_actions[p] = legal_actions(p, &self.players, &self.owners);
+                self.all_legal_actions[p] = legal_actions(p, &self.players, &self.owners, &self.values);
             }
         }
     }
@@ -204,7 +231,7 @@ impl Judge {
         let turn = self.turn;
         let mut all_legal_actions: Vec<Vec<(usize, usize)>> = Vec::new();
         for p in 0..self.m {
-            all_legal_actions.push(legal_actions(p, &self.players, &self.owners));
+            all_legal_actions.push(legal_actions(p, &self.players, &self.owners, &self.values));
         }
 
         State { max_turn, max_level, values, players, owners, levels, turn, all_legal_actions }
@@ -292,7 +319,7 @@ impl Judge {
         let (wa, wb, wc, wd, e) = self.w[p-1];
         let (r1, r2) = self.r[self.turn*(p-1)];
 
-        let legal_actions = legal_actions(p, &self.players, &self.owners);
+        let legal_actions = legal_actions(p, &self.players, &self.owners, &self.values);
 
         let (i, j) = if e > r1 {
             // ランダム
@@ -365,19 +392,21 @@ impl Judge {
 struct Solver {
     judge: Judge,
     rng: StdRng,
+    start: Instant,
 }
 
 impl Solver {
-    fn new(judge: Judge, seed: u64) -> Self {
+    fn new(judge: Judge, seed: u64, start: Instant) -> Self {
         let rng = StdRng::seed_from_u64(seed);
 
-        Self { judge, rng }
+        Self { judge, rng, start }
     }
 
     fn solve(&mut self) {
         for t in 0..self.judge.max_turn {
             // let (i, j) = self.greedy_action();
-            let (i, j) = self.montecarlo();
+            let limit_ms = self.time_for_this_turn();
+            let (i, j) = self.montecarlo(limit_ms);
             self.judge.action(i, j);
             // eprintln!("turn: {}, score: {}", self.judge.turn, self.judge.score());
             // eprintln!("players: {:?}", self.judge.players);
@@ -385,20 +414,32 @@ impl Solver {
         }
     }
 
-    fn montecarlo(&mut self) -> (usize, usize) {
+    fn time_for_this_turn(&self) -> u128 {
+        let total_limit = 1900_u128; // ms
+        let elapsed = self.start.elapsed().as_millis();
+
+        let remaining = total_limit.saturating_sub(elapsed);
+        let turns_left = self.judge.max_turn - self.judge.turn;
+
+        // このターンに使える時間
+        remaining / turns_left as u128
+    }
+
+    fn montecarlo(&mut self, limit_ms: u128) -> (usize, usize) {
+        let turn_start = Instant::now();
         let m = self.judge.m;
 
         let state = self.judge.get_state();
         let mut all_legal_actions: Vec<Vec<(usize, usize)>> = Vec::new();
         for p in 0..m {
-            all_legal_actions.push(legal_actions(p, &self.judge.players, &self.judge.owners));
+            all_legal_actions.push(legal_actions(p, &self.judge.players, &self.judge.owners, &self.judge.values));
         }
         let action_cnt = all_legal_actions[0].len();
         let mut scores: Vec<usize> = vec![0; action_cnt];
         let mut cnts: Vec<usize> = vec![0; action_cnt];
-        let playout_number = 200;
+        let mut cnt = 0;
         
-        for cnt in 0..playout_number {
+        while turn_start.elapsed().as_millis() < limit_ms {
             let mut next_state = state.clone();
             let mut next_actions: Vec<(usize, usize)> = Vec::new();
 
@@ -406,9 +447,14 @@ impl Solver {
             let k = cnt % action_cnt;
             next_actions.push(all_legal_actions[0][k]);
 
-            // 他のプライヤーの行動はランダム
+            // 他のプライヤーの行動はランダムと貪欲
+            let eps = 0.3;
             for p in 1..m {
-                let k = self.rng.gen_range(0..all_legal_actions[p].len());
+                let k = if self.rng.r#gen::<f64>() < eps {
+                    self.rng.gen_range(0..all_legal_actions[p].len())
+                } else {
+                    self.greedy_action(p, &all_legal_actions[p])
+                };
                 next_actions.push(all_legal_actions[p][k]);
             }
 
@@ -421,7 +467,10 @@ impl Solver {
             // 結果を反映
             scores[k] += score;
             cnts[k] += 1;
+
+            cnt += 1;
         }
+        // eprintln!("turn: {}, montecarlo: {}, limit_ms: {}", self.judge.turn+1, cnt, limit_ms);
 
         let mut opt_k = 0;
         let mut opt_eval = f64::MIN;
@@ -437,19 +486,18 @@ impl Solver {
         all_legal_actions[0][opt_k]
     }
 
-    fn greedy_action(&self) -> (usize, usize) {
-        let candidate_actions = self.candidate_actions(0);
+    fn greedy_action(&self, p: usize, legal_actions: &Vec<(usize, usize)>) -> usize {
         let mut opt_eval = -1;
-        let (mut opt_i, mut opt_j) = (0, 0);
-        for &(i, j) in candidate_actions.iter() {
-            let eval = self.simulate(i, j);
+        let mut opt_k = 0;
+        for (k, &(i, j)) in legal_actions.iter().enumerate() {
+            let eval = self.simulate(p, i, j);
             if eval > opt_eval {
                 opt_eval = eval;
-                (opt_i, opt_j) = (i, j);
+                opt_k = k;
             }
         }
 
-        (opt_i, opt_j)
+        opt_k
     }
 
     fn territory(&self, player: usize) -> Vec<(usize, usize)> {
@@ -516,12 +564,12 @@ impl Solver {
         actions.into_iter().collect::<Vec<(usize, usize)>>()
     }
 
-    fn simulate(&self, i: usize, j: usize) -> isize {
+    fn simulate(&self, p: usize, i: usize, j: usize) -> isize {
         let level = self.judge.levels[i][j];
         let owner = self.judge.owners[i][j];
         let value = self.judge.values[i][j];
 
-        let eval = if owner == 0 {
+        let eval = if owner == p as isize {
             if level < self.judge.max_level {
                 value
             } else { 
@@ -542,8 +590,9 @@ impl Solver {
 }
 
 fn main() {
+    let start = Instant::now();
     let judge = Judge::new();
-    let mut solver = Solver::new(judge, 0);
+    let mut solver = Solver::new(judge, 0, start);
 
     solver.solve();
 
