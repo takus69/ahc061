@@ -152,7 +152,7 @@ impl State {
         }
     }
 
-    fn playout(&mut self, rng: &mut StdRng) -> usize {
+    fn playout(&mut self, rng: &mut StdRng, now_turn: usize) -> usize {
         let m = self.players.len();
 
         // 全員の行動をランダムに決める
@@ -166,10 +166,10 @@ impl State {
         self.advance(&next_actions);
         self.turn += 1;
 
-        if self.turn == self.max_turn {
+        if self.turn == self.max_turn || now_turn+3 == self.turn {
             self.score()
         } else {
-            self.playout(rng)
+            self.playout(rng, now_turn)
         }
     }
 
@@ -435,10 +435,10 @@ impl Solver {
             for p in 0..self.judge.m {
                 all_legal_actions.push(legal_actions(p, &self.judge.players, &self.judge.owners, &self.judge.values, &self.judge.levels, self.judge.max_level));
             }
-            let k = self.greedy_action(0, &all_legal_actions[0]);
-            let (i, j) = all_legal_actions[0][k];
-            // let limit_ms = self.time_for_this_turn();
-            // let (i, j) = self.montecarlo(limit_ms);
+            // let k = self.greedy_action(0, &all_legal_actions[0]);
+            // let (i, j) = all_legal_actions[0][k];
+            let limit_ms = self.time_for_this_turn();
+            let (i, j) = self.montecarlo(limit_ms);
             self.judge.action(i, j);
             // eprintln!("turn: {}, score: {}", self.judge.turn, self.judge.score());
             // eprintln!("players: {:?}", self.judge.players);
@@ -447,7 +447,7 @@ impl Solver {
     }
 
     fn time_for_this_turn(&self) -> u128 {
-        let total_limit = 1900_u128; // ms
+        let total_limit = 19000_u128; // ms
         let elapsed = self.start.elapsed().as_millis();
 
         let remaining = total_limit.saturating_sub(elapsed);
@@ -494,7 +494,7 @@ impl Solver {
             next_state.advance(&next_actions);
 
             // プレイアウト
-            let score = next_state.playout(&mut self.rng);
+            let score = next_state.playout(&mut self.rng, self.judge.turn);
 
             // 結果を反映
             scores[k] += score;
@@ -502,7 +502,7 @@ impl Solver {
 
             cnt += 1;
         }
-        // eprintln!("turn: {}, montecarlo: {}, limit_ms: {}", self.judge.turn+1, cnt, limit_ms);
+        eprintln!("turn: {}, montecarlo: {}, limit_ms: {}", self.judge.turn+1, cnt, limit_ms);
 
         let mut opt_k = 0;
         let mut opt_eval = f64::MIN;
@@ -518,12 +518,39 @@ impl Solver {
         all_legal_actions[0][opt_k]
     }
 
+    fn next_dirs(&self, i: usize, j: usize) -> Vec<(usize, usize)> {
+        let n = self.judge.n;
+
+        let mut next_dirs: Vec<(usize, usize)> = Vec::new();
+        for (di, dj) in DIRS {
+            let i2 = i as isize + di;
+            let j2 = j as isize + dj;
+            if i2 < 0 || i2 >= n as isize || j2 < 0 || j2 >= n as isize { continue; }
+            let i2 = i2 as usize;
+            let j2 = j2 as usize;
+            next_dirs.push((i2, j2));
+        }
+
+        next_dirs
+    }
+
     fn greedy_action(&self, p: usize, legal_actions: &Vec<(usize, usize)>) -> usize {
+        let m = self.judge.m;
         let mut opt_eval = f64::MIN;
         let mut opt_k = 0;
         let scores = self.judge.scores();
         for (k, &(i, j)) in legal_actions.iter().enumerate() {
-            let eval = self.simulate(p, i, j, &scores);
+            let updated_scores = self.simulate(p, i, j, &scores);
+            // 二手行動
+            // let mut base_scores: Vec<usize> = vec![0; m];
+            // for &(i2, j2) in self.next_dirs(i, j).iter() {
+            //     let next_scores = self.simulate(p, i2, j2, &updated_scores);
+            //     for (p2, &s) in next_scores.iter().enumerate() {
+            //         base_scores[p2] += s;
+            //     }
+            // }
+
+            let eval = self.calc_score(&updated_scores);
             if eval > opt_eval {
                 opt_eval = eval;
                 opt_k = k;
@@ -597,7 +624,7 @@ impl Solver {
         actions.into_iter().collect::<Vec<(usize, usize)>>()
     }
 
-    fn simulate(&self, p: usize, i: usize, j: usize, scores: &Vec<usize>) -> f64 {
+    fn simulate(&self, p: usize, i: usize, j: usize, scores: &Vec<usize>) -> Vec<usize> {
         let level = self.judge.levels[i][j];
         let owner = self.judge.owners[i][j];
         let value = self.judge.values[i][j];
@@ -616,6 +643,10 @@ impl Solver {
             }
         };
 
+        scores
+    }
+
+    fn calc_score(&self, scores: &Vec<usize>) -> f64 {
         let s0 = scores[0] as f64;
         let mut sa = 0;
         for &s in scores.iter().skip(1) {
